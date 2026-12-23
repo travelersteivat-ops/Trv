@@ -1,65 +1,16 @@
-{
-  "id": "./",
-  "name": "HanziCraft Sisteng — Flashcard Mandarin",
-  "short_name": "HanziCraft",
-  "description": "Aplikasi flashcard Mandarin HSK 1–6 (Sisteng) dengan SM-2, pencarian, kategori, kontur nada, urutan goresan, dan impor/ekspor JSON/CSV.",
-  "start_url": "./index.html",
-  "scope": "./",
-  "display": "standalone",
-  "display_override": [
-    "standalone",
-    "minimal-ui"
-  ],
-  "orientation": "portrait-primary",
-  "background_color": "#f5f9fc",
-  "theme_color": "#f5f9fc",
-  "lang": "id",
-  "dir": "ltr",
-  "categories": [
-    "education",
-    "books"
-  ],
-  "prefer_related_applications": false,
-  "icons": [
-    {
-      "src": "./icons/icon-192.png",
-      "sizes": "192x192",
-      "type": "image/png",
-      "purpose": "any"
-    },
-    {
-      "src": "./icons/icon-512.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "any"
-    },
-    {
-      "src": "./icons/icon-maskable-192.png",
-      "sizes": "192x192",
-      "type": "image/png",
-      "purpose": "maskable"
-    },
-    {
-      "src": "./icons/icon-maskable-512.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "maskable"
-    }
-  ],
-  "screenshots": [
-    {
-      "src": "./icons/banner-wide.png",
-      "sizes": "1280x720",
-      "type": "image/png",
-      "form_factor": "wide",
-      "label": "HanziCraft Sisteng — Flashcard Mandarin"
-    },
-    {
-      "src": "./icons/preview-mobile.png",
-      "sizes": "720x1280",
-      "type": "image/png",
-      "form_factor": "narrow",
-      "label": "HanziCraft Sisteng — Tampilan Ponsel"
-    }
-  ]
-}
+"start_url": "./",
+"scope": "./",
+"icons": [
+  {
+    "src": "./icon-192.png",
+    "sizes": "192x192",
+    "type": "image/png",
+    "purpose": "any"
+  },
+  {
+    "src": "./icon-512.png",
+    "sizes": "512x512",
+    "type": "image/png",
+    "purpose": "any"
+  }
+]
