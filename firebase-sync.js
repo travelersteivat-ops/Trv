@@ -1,7 +1,6 @@
 // firebase-sync.js — Modul sinkronisasi Firebase Firestore untuk HanziCraft (travelersteivat-ops.github.io/Trv/)
 // Proyek Firebase: HanziFlashcard (hanziflashcard-6c3a3)
 // Arsitektur: 20 bucket (vocab_chunks/bucket_0 .. bucket_19) + dokumen meta di users/{userId}
-// Autentikasi: Email/Password
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
 import {
@@ -15,14 +14,12 @@ import {
   getFirestore,
   doc,
   setDoc,
-  getDoc,
   collection,
   getDocs,
   onSnapshot,
   serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 
-// Konfigurasi proyek Firebase: HanziFlashcard (hanziflashcard-6c3a3)
 const firebaseConfig = {
   apiKey: "AIzaSyBDkED9VbF-kp0_wdEDURO8KztGQgcCUeo",
   authDomain: "hanziflashcard-6c3a3.firebaseapp.com",
@@ -34,115 +31,170 @@ const firebaseConfig = {
 };
 
 const BUCKET_COUNT = 20;
+const DEVICE_ID = (() => {
+  try {
+    const k = "hanzicraft_device_id";
+    let id = localStorage.getItem(k);
+    if (!id) {
+      id = `dev_${Math.random().toString(36).slice(2, 10)}`;
+      localStorage.setItem(k, id);
+    }
+    return id;
+  } catch {
+    return "dev_unknown";
+  }
+})();
+
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
 
 let currentUser = null;
 let unsubscribeMeta = null;
-let isApplyingRemote = false;
+let syncQueue = Promise.resolve();
+let lastAppliedClientTime = 0;
+let suppressNextSnapshot = false;
 
-// Hash sederhana untuk membagi kosakata ke 20 bucket agar tetap di bawah batas 1 MiB/dokumen
-function getBucketIndex(key) {
-  const str = String(key || "");
+function hashString(str) {
   let hash = 0;
   for (let i = 0; i < str.length; i++) {
     hash = ((hash << 5) - hash) + str.charCodeAt(i);
     hash |= 0;
   }
-  return Math.abs(hash) % BUCKET_COUNT;
+  return Math.abs(hash);
 }
 
-function normalizeVocabKey(item) {
-  if (!item) return "";
-  return String(item.id || item.hanzi || item.word || item.front || JSON.stringify(item)).trim();
+function getRawKey(item) {
+  if (!item || typeof item !== "object") return "";
+  return String(item.id ?? item.hanzi ?? item.word ?? item.front ?? "").trim();
 }
 
-// Simpan / unggah seluruh daftar kosakata ke Firestore (20 bucket)
+function toSafeFieldKey(item) {
+  const raw = getRawKey(item);
+  if (!raw) return "";
+  // Hindari karakter bermasalah di field Firestore (., /, *, [, ], ~)
+  const clean = raw.replace(/[./*[\]~]/g, "_");
+  return `${clean.slice(0, 60)}__${hashString(raw).toString(36)}`;
+}
+
 async function uploadVocab(vocabList) {
   if (!currentUser) {
     console.warn("[HanziCraft Sync] Belum login, unggahan ditunda.");
-    return false;
+    return { ok: false, reason: "not_authenticated" };
   }
-  if (!Array.isArray(vocabList)) return false;
-
-  const buckets = Array.from({ length: BUCKET_COUNT }, () => ({}));
-  for (const item of vocabList) {
-    const key = normalizeVocabKey(item);
-    if (!key) continue;
-    const idx = getBucketIndex(key);
-    buckets[idx][key] = item;
+  if (!Array.isArray(vocabList)) {
+    return { ok: false, reason: "invalid_list" };
   }
 
-  const uid = currentUser.uid;
-  const writes = [];
+  const runUpload = async () => {
+    const uid = currentUser.uid;
+    const buckets = Array.from({ length: BUCKET_COUNT }, () => ({}));
 
-  for (let i = 0; i < BUCKET_COUNT; i++) {
-    const ref = doc(db, "users", uid, "vocab_chunks", `bucket_${i}`);
-    writes.push(
-      setDoc(ref, {
-        index: i,
-        items: buckets[i],
-        updatedAt: serverTimestamp()
-      })
+    for (const item of vocabList) {
+      const safeKey = toSafeFieldKey(item);
+      if (!safeKey) continue;
+      const idx = hashString(safeKey) % BUCKET_COUNT;
+      buckets[idx][safeKey] = item;
+    }
+
+    const clientTime = Date.now();
+    const writes = [];
+
+    for (let i = 0; i < BUCKET_COUNT; i++) {
+      const ref = doc(db, "users", uid, "vocab_chunks", `bucket_${i}`);
+      writes.push(
+        setDoc(ref, {
+          index: i,
+          items: buckets[i],
+          updatedAt: serverTimestamp(),
+          updatedBy: DEVICE_ID
+        })
+      );
+    }
+
+    await Promise.all(writes);
+
+    suppressNextSnapshot = true;
+    lastAppliedClientTime = clientTime;
+
+    const metaRef = doc(db, "users", uid, "meta", "sync");
+    await setDoc(
+      metaRef,
+      {
+        totalItems: vocabList.length,
+        bucketCount: BUCKET_COUNT,
+        updatedAt: serverTimestamp(),
+        clientTime,
+        updatedBy: DEVICE_ID
+      },
+      { merge: true }
     );
-  }
 
-  await Promise.all(writes);
+    console.log(`[HanziCraft Sync] Berhasil mengunggah ${vocabList.length} kosakata.`);
+    return { ok: true, count: vocabList.length, clientTime };
+  };
 
-  const metaRef = doc(db, "users", uid, "meta", "sync");
-  await setDoc(metaRef, {
-    totalItems: vocabList.length,
-    bucketCount: BUCKET_COUNT,
-    updatedAt: serverTimestamp(),
-    clientTime: Date.now()
-  }, { merge: true });
-
-  console.log(`[HanziCraft Sync] Berhasil mengunggah ${vocabList.length} kosakata ke Firestore.`);
-  return true;
+  syncQueue = syncQueue.then(runUpload, runUpload);
+  return syncQueue;
 }
 
-// Unduh seluruh kosakata dari 20 bucket di Firestore
 async function downloadVocab() {
   if (!currentUser) return null;
   const uid = currentUser.uid;
   const colRef = collection(db, "users", uid, "vocab_chunks");
   const snapshot = await getDocs(colRef);
 
-  const merged = [];
+  const mapByKey = new Map();
   snapshot.forEach((docSnap) => {
     const data = docSnap.data();
-    if (data && data.items && typeof data.items === "object") {
-      Object.values(data.items).forEach((item) => {
-        if (item) merged.push(item);
-      });
+    const items = data?.items;
+    if (!items || typeof items !== "object") return;
+
+    for (const [k, item] of Object.entries(items)) {
+      if (!item) continue;
+      const dedupeKey = getRawKey(item) || k;
+      if (!mapByKey.has(dedupeKey)) {
+        mapByKey.set(dedupeKey, item);
+      }
     }
   });
 
-  console.log(`[HanziCraft Sync] Berhasil mengunduh ${merged.length} kosakata dari Firestore.`);
+  const merged = Array.from(mapByKey.values());
+  console.log(`[HanziCraft Sync] Berhasil mengunduh ${merged.length} kosakata.`);
   return merged;
 }
 
-// Pasang pendengar real-time pada dokumen meta agar HP & tablet otomatis sinkron
 function startRealtimeSync(onRemoteData) {
   stopRealtimeSync();
   if (!currentUser) return;
 
   const metaRef = doc(db, "users", currentUser.uid, "meta", "sync");
-  unsubscribeMeta = onSnapshot(metaRef, async (snap) => {
-    if (!snap.exists() || isApplyingRemote) return;
-    const remoteList = await downloadVocab();
-    if (remoteList && typeof onRemoteData === "function") {
-      isApplyingRemote = true;
-      try {
-        onRemoteData(remoteList, snap.data());
-      } finally {
-        isApplyingRemote = false;
+  unsubscribeMeta = onSnapshot(
+    metaRef,
+    async (snap) => {
+      if (!snap.exists()) return;
+      const meta = snap.data() || {};
+
+      if (suppressNextSnapshot && meta.updatedBy === DEVICE_ID) {
+        suppressNextSnapshot = false;
+        return;
       }
+
+      const remoteTime = Number(meta.clientTime || 0);
+      if (remoteTime && remoteTime <= lastAppliedClientTime && meta.updatedBy === DEVICE_ID) {
+        return;
+      }
+
+      const remoteList = await downloadVocab();
+      if (!remoteList || typeof onRemoteData !== "function") return;
+
+      lastAppliedClientTime = Math.max(lastAppliedClientTime, remoteTime || Date.now());
+      onRemoteData(remoteList, meta);
+    },
+    (err) => {
+      console.error("[HanziCraft Sync] Gagal memantau real-time:", err);
     }
-  }, (err) => {
-    console.error("[HanziCraft Sync] Gagal memantau perubahan real-time:", err);
-  });
+  );
 }
 
 function stopRealtimeSync() {
@@ -152,11 +204,11 @@ function stopRealtimeSync() {
   }
 }
 
-// Antarmuka global agar mudah dipanggil dari file HTML utama HanziCraft
 window.HanziCraftSync = {
   app,
   auth,
   db,
+  deviceId: DEVICE_ID,
   get currentUser() {
     return currentUser;
   },
@@ -184,13 +236,12 @@ window.HanziCraftSync = {
   }
 };
 
-// Inisialisasi status login otomatis
 onAuthStateChanged(auth, (user) => {
   currentUser = user;
   if (user) {
-    console.log(`[HanziCraft Sync] Login aktif sebagai ${user.email} (${user.uid})`);
+    console.log(`[HanziCraft Sync] Login aktif: ${user.email} (${user.uid})`);
   } else {
     stopRealtimeSync();
-    console.log("[HanziCraft Sync] Belum ada akun yang login.");
+    console.log("[HanziCraft Sync] Belum login.");
   }
 });
