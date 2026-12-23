@@ -11,7 +11,10 @@
   "dir": "ltr",
   "background_color": "#f5f9fc",
   "theme_color": "#0284c7",
-  "categories": ["education", "books"],
+  "categories": [
+    "education",
+    "books"
+  ],
   "prefer_related_applications": false,
   "icons": [
     {
