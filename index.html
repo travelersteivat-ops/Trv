@@ -3228,6 +3228,41 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
  <div id="dataAiMsg" class="status-msg"></div>
  </div>
 
+ 
+ <div class="surface-box" id="firebaseSyncBox">
+ <div class="add-head-row" style="margin-bottom:6px;">
+ <div>
+ <h3 class="box-title" style="margin-bottom:2px;">Sinkronisasi Antar Aplikasi (Firebase Firestore)</h3>
+ <p class="box-sub" style="margin-bottom:0;">Sinkronkan kosakata kustom, progres SM-2, riwayat heatmap, dan preferensi lintas perangkat &amp; APK secara otomatis.</p>
+ </div>
+ <span class="ai-status-pill" id="fbStatusPill"><i></i><span id="fbStatusTxt">Belum terhubung</span></span>
+ </div>
+ <div class="row-grid" style="margin-top:10px;">
+ <div class="field" style="margin-bottom:0;">
+ <label for="fbSyncUserId">ID Profil / User Sinkronisasi</label>
+ <input type="text" id="fbSyncUserId" placeholder="mis. hanzicraft-default" autocomplete="off" />
+ </div>
+ <div class="field" style="margin-bottom:0;">
+ <label for="fbDocKey">Koleksi / Dokumen</label>
+ <input type="text" id="fbDocKey" value="hanzicraft_v14_12" autocomplete="off" />
+ </div>
+ </div>
+ <div class="field" style="margin-top:8px;">
+ <label for="fbConfigJson">Firebase Config JSON (opsional jika sudah di-embed di firebase-sync.js)</label>
+ <textarea id="fbConfigJson" rows="3" style="width:100%; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11.5px;" placeholder='{"apiKey":"...","authDomain":"...","projectId":"...","appId":"..."}'></textarea>
+ </div>
+ <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:8px;">
+ <button class="btn btn-sm btn-primary" id="btnFbConnect" type="button">Hubungkan &amp; Sync</button>
+ <button class="btn btn-sm" id="btnFbPullMerge" type="button">Pull &amp; Merge</button>
+ <button class="btn btn-sm" id="btnFbPushNow" type="button">Push Sekarang</button>
+ <label class="toggle-lbl" style="font-size:12px; color:var(--ink-2);">
+ <input type="checkbox" id="chkFbRealtime" checked /> Realtime Listener
+ </label>
+ <button class="btn btn-xs btn-danger" id="btnFbDisconnect" type="button">Putuskan</button>
+ </div>
+ <div id="fbSyncStatus" class="status-msg"></div>
+ </div>
+
  <div class="surface-box">
  <h3 class="box-title">Sinkronisasi &amp; Backup</h3>
  <p class="box-sub">Backup penuh mencakup 1.300+ kata, kolokasi, progres SM-2, jumlah lupa (lapses), riwayat heatmap 12 minggu, statistik kuis, dan preferensi.</p>
@@ -10447,7 +10482,98 @@ const RAW_DEFAULT = [{"n":1,"h":"唉","p":"āi","m":"duh / sayang sekali","g":"K
     // with full HSK 1-6 level support; keep FlashcardV1412 helpers exported without overriding.
   }
 
-  window.FlashcardV1412 = {
+  window.HanziCraftApp = {
+    getVocab: () => vocab,
+    getMeta: () => meta,
+    getVersion: () => 'v14.12.01.F',
+    exportPayload: () => ({
+      version: 'v14.12.01.F',
+      updatedAt: Date.now(),
+      deviceId: (meta && meta.deviceId) || 'web',
+      vocab: vocab,
+      meta: meta
+    }),
+    applyRemotePayload: (payload, opts = {}) => {
+      if (!payload || typeof payload !== 'object') return { added: 0, updated: 0 };
+      const incomingVocab = Array.isArray(payload.vocab) ? payload.vocab : [];
+      const incomingMeta = payload.meta && typeof payload.meta === 'object' ? payload.meta : null;
+      let added = 0, updated = 0;
+      const byHz = new Map();
+      vocab.forEach((item, idx) => { if (item && item.hanzi) byHz.set(item.hanzi, idx); });
+      incomingVocab.forEach(item => {
+        if (!item || !item.hanzi) return;
+        const idx = byHz.get(item.hanzi);
+        if (idx === undefined) {
+          vocab.push(item);
+          byHz.set(item.hanzi, vocab.length - 1);
+          added++;
+        } else {
+          const cur = vocab[idx];
+          const curTs = cur.updatedAt || cur.due || 0;
+          const incTs = item.updatedAt || item.due || 0;
+          const curReps = cur.reps || 0;
+          const incReps = item.reps || 0;
+          if (incReps > curReps || (incReps === curReps && incTs > curTs)) {
+            vocab[idx] = Object.assign({}, cur, item);
+            updated++;
+          } else {
+            // Merge non-empty text/tags/custom fields if local is empty
+            if (!cur.meaning && item.meaning) cur.meaning = item.meaning;
+            if (!cur.pinyin && item.pinyin) cur.pinyin = item.pinyin;
+            if (!cur.note && item.note) cur.note = item.note;
+            if (item.star) cur.star = true;
+          }
+        }
+      });
+      if (incomingMeta) {
+        const localHist = meta.history || {};
+        const remoteHist = incomingMeta.history || {};
+        const mergedHist = Object.assign({}, localHist);
+        Object.keys(remoteHist).forEach(day => {
+          const a = localHist[day] || { rev: 0, newC: 0, qOk: 0, qTot: 0 };
+          const b = remoteHist[day] || { rev: 0, newC: 0, qOk: 0, qTot: 0 };
+          mergedHist[day] = {
+            rev: Math.max(a.rev || 0, b.rev || 0),
+            newC: Math.max(a.newC || 0, b.newC || 0),
+            qOk: Math.max(a.qOk || 0, b.qOk || 0),
+            qTot: Math.max(a.qTot || 0, b.qTot || 0)
+          };
+        });
+        meta.history = mergedHist;
+        meta.streak = Math.max(meta.streak || 0, incomingMeta.streak || 0);
+        if (incomingMeta.examDate && !meta.examDate) meta.examDate = incomingMeta.examDate;
+        try { localStorage.setItem(META_KEY, JSON.stringify(meta)); } catch (e) {}
+      }
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(vocab)); } catch (e) {}
+      if (typeof saveVocab === 'function') {
+        try { saveVocab(true); } catch (e) {}
+      }
+      if (typeof populateFilters === 'function') {
+        try { populateFilters(); } catch (e) {}
+      }
+      if (typeof applyFilter === 'function') {
+        try { applyFilter(true); } catch (e) {}
+      }
+      if (typeof updateStats === 'function') {
+        try { updateStats(); } catch (e) {}
+      }
+      if (typeof renderExploreGrids === 'function') {
+        try { renderExploreGrids(); } catch (e) {}
+      }
+      if (typeof renderList === 'function' && document.getElementById('tab-list')?.classList.contains('active')) {
+        try { renderList(); } catch (e) {}
+      }
+      if (!opts.silent && typeof toast === 'function') {
+        toast(`Firebase Sync: +${added} baru, ${updated} diperbarui`);
+      }
+      return { added, updated };
+    },
+    notifyLocalChange: (reason = 'local') => {
+      window.dispatchEvent(new CustomEvent('hanzicraft:local-change', { detail: { reason, ts: Date.now() } }));
+    }
+  };
+
+    window.FlashcardV1412 = {
     version: V1412_VERSION,
     normalizeExtSynonyms,
     normalizeCollocations,
@@ -10486,6 +10612,249 @@ const RAW_DEFAULT = [{"n":1,"h":"唉","p":"āi","m":"duh / sayang sekali","g":"K
   });
 })();
 </script>
-<script type="module" src="./firebase-sync.js"></script>
+<script type="module">
+import { initializeApp, getApps } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
+import { getAuth, signInAnonymously, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
+import {
+  getFirestore, doc, getDoc, setDoc, onSnapshot, serverTimestamp
+} from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+
+const CFG_STORAGE_KEY = 'hanzicraft_fb_sync_cfg_v1';
+const $ = (id) => document.getElementById(id);
+
+let fbApp = null;
+let fbAuth = null;
+let fbDb = null;
+let fbUnsub = null;
+let fbPushTimer = null;
+let fbApplyingRemote = false;
+let fbUid = null;
+
+function setFbStatus(text, isLive = false, isErr = false) {
+  const pill = $('fbStatusPill');
+  const txt = $('fbStatusTxt');
+  const st = $('fbSyncStatus');
+  if (txt) txt.textContent = text;
+  if (pill) {
+    pill.classList.toggle('live', Boolean(isLive));
+  }
+  if (st) {
+    st.textContent = text;
+    st.classList.toggle('err', Boolean(isErr));
+  }
+}
+
+function loadFbCfg() {
+  try {
+    const raw = localStorage.getItem(CFG_STORAGE_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch (e) {}
+  return {
+    userId: 'hanzicraft-default',
+    docKey: 'hanzicraft_v14_12',
+    realtime: true,
+    configJson: ''
+  };
+}
+
+function saveFbCfg(cfg) {
+  try { localStorage.setItem(CFG_STORAGE_KEY, JSON.stringify(cfg)); } catch (e) {}
+}
+
+function readFbCfgFromUi() {
+  const prev = loadFbCfg();
+  const userId = ($('fbSyncUserId')?.value || '').trim() || prev.userId || 'hanzicraft-default';
+  const docKey = ($('fbDocKey')?.value || '').trim() || prev.docKey || 'hanzicraft_v14_12';
+  const realtime = $('chkFbRealtime') ? Boolean($('chkFbRealtime').checked) : true;
+  const configJson = ($('fbConfigJson')?.value || '').trim();
+  const cfg = { userId, docKey, realtime, configJson };
+  saveFbCfg(cfg);
+  return cfg;
+}
+
+function parseFirebaseConfig(rawJson) {
+  if (window.__HANZICRAFT_FIREBASE_CONFIG__ && typeof window.__HANZICRAFT_FIREBASE_CONFIG__ === 'object') {
+    return window.__HANZICRAFT_FIREBASE_CONFIG__;
+  }
+  if (!rawJson) return null;
+  const parsed = JSON.parse(rawJson);
+  if (!parsed || !parsed.apiKey || !parsed.projectId) {
+    throw new Error('Config Firebase harus memiliki apiKey dan projectId.');
+  }
+  return parsed;
+}
+
+function getDocRef(cfg) {
+  const profileId = (fbUid || cfg.userId || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const docKey = (cfg.docKey || 'hanzicraft_v14_12').replace(/[^a-zA-Z0-9_-]/g, '_');
+  return doc(fbDb, 'hanzicraft_users', profileId, 'sync_docs', docKey);
+}
+
+function stopRealtime() {
+  if (fbUnsub) {
+    try { fbUnsub(); } catch (e) {}
+    fbUnsub = null;
+  }
+}
+
+async function ensureFirebase(cfg) {
+  const firebaseConfig = parseFirebaseConfig(cfg.configJson);
+  if (!firebaseConfig) {
+    throw new Error('Tempel Firebase Config JSON terlebih dahulu.');
+  }
+  if (!fbApp) {
+    fbApp = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
+    fbAuth = getAuth(fbApp);
+    fbDb = getFirestore(fbApp);
+    try {
+      await signInAnonymously(fbAuth);
+    } catch (authErr) {
+      console.warn('[HanziCraft Firebase] Anonymous auth warning:', authErr);
+    }
+    fbUid = fbAuth.currentUser?.uid || null;
+    onAuthStateChanged(fbAuth, (user) => {
+      fbUid = user ? user.uid : null;
+    });
+  }
+  return fbDb;
+}
+
+async function pullAndMerge(cfg) {
+  if (!window.HanziCraftApp) return;
+  const ref = getDocRef(cfg);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) {
+    setFbStatus('Dokumen kosong di cloud — push data lokal pertama kali', true, false);
+    return;
+  }
+  const data = snap.data();
+  if (!data || !Array.isArray(data.vocab)) return;
+  fbApplyingRemote = true;
+  try {
+    const res = window.HanziCraftApp.applyRemotePayload(data);
+    setFbStatus(`Sinkron OK (+${res.added} baru, ${res.updated} update)`, true, false);
+  } finally {
+    setTimeout(() => { fbApplyingRemote = false; }, 250);
+  }
+}
+
+async function pushNow(cfg) {
+  if (!window.HanziCraftApp || !fbDb) return;
+  const payload = window.HanziCraftApp.exportPayload();
+  const ref = getDocRef(cfg);
+  await setDoc(ref, {
+    version: payload.version,
+    deviceId: payload.deviceId,
+    updatedAtMs: Date.now(),
+    updatedAt: serverTimestamp(),
+    vocab: payload.vocab,
+    meta: payload.meta
+  }, { merge: true });
+  setFbStatus(`Push berhasil (${payload.vocab.length} kata)`, true, false);
+}
+
+function startRealtime(cfg) {
+  stopRealtime();
+  if (!cfg.realtime || !fbDb) return;
+  const ref = getDocRef(cfg);
+  fbUnsub = onSnapshot(ref, (snap) => {
+    if (!snap.exists() || fbApplyingRemote) return;
+    const data = snap.data();
+    if (!data || !Array.isArray(data.vocab)) return;
+    if (data.deviceId && window.HanziCraftApp?.exportPayload()?.deviceId === data.deviceId) {
+      // Still allow merge if remote has newer/more cards
+    }
+    fbApplyingRemote = true;
+    try {
+      window.HanziCraftApp.applyRemotePayload(data, { silent: true });
+      setFbStatus('Realtime aktif · tersinkron', true, false);
+    } finally {
+      setTimeout(() => { fbApplyingRemote = false; }, 250);
+    }
+  }, (err) => {
+    console.warn('[HanziCraft Firebase] Snapshot error:', err);
+    setFbStatus('Listener terputus: ' + (err.message || 'cek rules'), false, true);
+  });
+}
+
+function schedulePush() {
+  if (!fbDb || fbApplyingRemote) return;
+  clearTimeout(fbPushTimer);
+  fbPushTimer = setTimeout(async () => {
+    try {
+      const cfg = readFbCfgFromUi();
+      await pushNow(cfg);
+    } catch (err) {
+      setFbStatus('Gagal push: ' + (err.message || err), false, true);
+    }
+  }, 1500);
+}
+
+function initFbUi() {
+  const cfg = loadFbCfg();
+  if ($('fbSyncUserId')) $('fbSyncUserId').value = cfg.userId || 'hanzicraft-default';
+  if ($('fbDocKey')) $('fbDocKey').value = cfg.docKey || 'hanzicraft_v14_12';
+  if ($('chkFbRealtime')) $('chkFbRealtime').checked = cfg.realtime !== false;
+  if ($('fbConfigJson')) $('fbConfigJson').value = cfg.configJson || '';
+
+  $('btnFbConnect')?.addEventListener('click', async () => {
+    try {
+      const nextCfg = readFbCfgFromUi();
+      setFbStatus('Menghubungkan ke Firestore...', false, false);
+      await ensureFirebase(nextCfg);
+      await pullAndMerge(nextCfg);
+      await pushNow(nextCfg);
+      startRealtime(nextCfg);
+    } catch (err) {
+      setFbStatus(err.message || 'Gagal menghubungkan Firebase', false, true);
+    }
+  });
+
+  $('btnFbPullMerge')?.addEventListener('click', async () => {
+    try {
+      const nextCfg = readFbCfgFromUi();
+      await ensureFirebase(nextCfg);
+      await pullAndMerge(nextCfg);
+    } catch (err) {
+      setFbStatus(err.message || 'Gagal pull', false, true);
+    }
+  });
+
+  $('btnFbPushNow')?.addEventListener('click', async () => {
+    try {
+      const nextCfg = readFbCfgFromUi();
+      await ensureFirebase(nextCfg);
+      await pushNow(nextCfg);
+    } catch (err) {
+      setFbStatus(err.message || 'Gagal push', false, true);
+    }
+  });
+
+  $('btnFbDisconnect')?.addEventListener('click', () => {
+    stopRealtime();
+    fbDb = null;
+    fbApp = null;
+    setFbStatus('Terputus', false, false);
+  });
+
+  window.addEventListener('hanzicraft:local-change', schedulePush);
+
+  // Auto-connect if config is already present
+  if (cfg.configJson) {
+    ensureFirebase(cfg)
+      .then(async () => {
+        await pullAndMerge(cfg);
+        startRealtime(cfg);
+      })
+      .catch(() => {});
+  }
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', initFbUi);
+} else {
+  initFbUi();
+}
+</script>
 </body>
 </html>
