@@ -2,11 +2,17 @@
   "name": "HanziCraft",
   "short_name": "HanziCraft",
   "description": "Aplikasi flashcard Mandarin HSK 1–6 (Sisteng) dengan SM-2, pencarian, kategori, kontur nada, urutan goresan, dan impor/ekspor JSON/CSV.",
+  "id": "./",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#f0f9ff",
-  "theme_color": "#0ea5e9",
+  "orientation": "any",
+  "lang": "id",
+  "dir": "ltr",
+  "background_color": "#f5f9fc",
+  "theme_color": "#0284c7",
+  "categories": ["education", "books"],
+  "prefer_related_applications": false,
   "icons": [
     {
       "src": "./icon-192.png",
@@ -19,6 +25,12 @@
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
+    },
+    {
+      "src": "./icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }
